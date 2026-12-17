@@ -4,6 +4,7 @@ const Homey = require('homey');
 const fetchWithTimeout = require('../../includes/utils/fetchWithTimeout');
 const { appendDebugLogs } = require('../../lib/debug-logs');
 const { phaseImbalanceA } = require('../../lib/phase-imbalance');
+const { ctMultiplier, applyCtMultiplier } = require('../../lib/ct-multiplier');
 const BaseloadMonitor = require('../../includes/utils/baseloadMonitor');
 const http = require('http');
 
@@ -157,6 +158,8 @@ module.exports = class HomeWizardEnergyDevice extends Homey.Device {
 
     this._overloadThreshold = settings.phase_overload_threshold ?? 97;
     this._overloadReset = settings.phase_overload_reset ?? 85;
+    // CT/transformer factor for power, energy and current (1 = direct meter)
+    this._ctMultiplier = ctMultiplier(settings.multiplier);
 
     if (!settings.polling_interval) {
       await this.setSettings({ polling_interval: 10 });
@@ -569,7 +572,8 @@ async _onPollImpl() {
     const t = this._getLocalTimeAndLang();
     nowLocal = t.nowLocal;
     homeyLang = t.homeyLang;
-    data = await this._fetchData();
+    // Scale once at the source so every capability, daily total and overload check sees real values
+    data = applyCtMultiplier(await this._fetchData(), this._ctMultiplier);
 
     // Succes → reset error counter
     this._pollErrorCount = 0;
@@ -1325,6 +1329,11 @@ _trackWifiStability(failed, lang) {
       if (key === 'phase_overload_threshold') {
         this._overloadThreshold = newSettings.phase_overload_threshold;
         this.log('Phase overload threshold changed to:', this._overloadThreshold);
+      }
+
+      if (key === 'multiplier') {
+        this._ctMultiplier = ctMultiplier(newSettings.multiplier);
+        this.log('CT multiplier changed to:', this._ctMultiplier);
       }
 
       if (key === 'phase_overload_reset') {

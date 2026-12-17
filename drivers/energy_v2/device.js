@@ -17,6 +17,7 @@ const api = require('../../includes/v2/Api');
 const WebSocketManager = require('../../includes/v2/Ws');
 const wsDebug = require('../../includes/v2/wsDebug');
 const { phaseImbalanceA } = require('../../lib/phase-imbalance');
+const { ctMultiplier, applyCtMultiplier } = require('../../lib/ct-multiplier');
 const BaseloadMonitor = require('../../includes/utils/baseloadMonitor');
 
 // Shared HTTPS agent (module-level) — maxSockets begrensd om RSS te beperken bij meerdere devices
@@ -472,6 +473,8 @@ async reconnectWithManualIP(ip) {
     this._bmsCutoffLastDir = null;
     this._lastFullUpdate = 0;
     this._lastDiscoveryIP = null;
+    // CT/transformer factor for power, energy and current (1 = direct meter)
+    this._ctMultiplier = ctMultiplier(this.getSetting('multiplier'));
 
     // Add rate limiting state to onInit() - place near the top of onInit()
     this._lastBatteryModeChange = 0;
@@ -1727,8 +1730,10 @@ async _handleExternalMeters(external) {
   return { gas, water };
 }
 
-async _handleMeasurement(m) {
+async _handleMeasurement(raw) {
   if (!this._validateMeasurementContext()) return;
+  // Scale once here (shared by WebSocket and polling) so cache, daily totals and flows see real values
+  const m = applyCtMultiplier(raw, this._ctMultiplier);
 
   const now = Date.now();
   const settings = this.getSettings();
@@ -2853,6 +2858,8 @@ async _setCapabilityValue(capability, value) {
   async onSettings(MySettings) {
     this.log('Settings updated');
     this.log('Settings:', MySettings);
+    // Apply immediately: the next measurement (WS or poll) uses the new CT factor
+    this._ctMultiplier = ctMultiplier(MySettings.newSettings.multiplier);
     // Update interval polling
     if ('polling_interval' in MySettings.oldSettings
       && MySettings.oldSettings.polling_interval !== MySettings.newSettings.polling_interval
